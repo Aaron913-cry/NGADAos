@@ -22,13 +22,24 @@ jobs:
         run: |
           cp -r /usr/share/archiso/configs/releng/ ./ngadaos
 
-          # 1. Enable 32-bit multilib repository (Required for Windows apps)
+          # 1. Enable 32-bit multilib (Windows support) & Chaotic-AUR (Graphical OS Installer)
           sed -i '/\[multilib\]/,/Include/s/^#//' ./ngadaos/pacman.conf
+          pacman-key --init
+          pacman-key --recv-key 3056513887B78AEB --keyserver https://ubuntu.com
+          pacman-key --lsign-key 3056513887B78AEB
+          pacman -U --noconfirm 'https://chaotic.cx'
+          pacman -U --noconfirm 'https://chaotic.cx'
+          
+          cat << 'EOF' >> ./ngadaos/pacman.conf
+          [chaotic-aur]
+          Include = /etc/pacman.d/chaotic-mirrorlist
+          EOF
 
-          # 2. Switch to linux-zen kernel (Required for Android apps) & add packages
+          # 2. Switch to linux-zen kernel & add GUI OS + Installer packages
           sed -i '/^linux$/d' ./ngadaos/packages.x86_64
           sed -i '/^linux-headers$/d' ./ngadaos/packages.x86_64
           cat packages.txt >> ./ngadaos/packages.x86_64
+          echo "calamares" >> ./ngadaos/packages.x86_64
 
           # 3. Rebrand OS identity to NGADAos
           mkdir -p ./ngadaos/airootfs/etc
@@ -40,7 +51,7 @@ jobs:
           ANSI_COLOR="38;2;23;147;209"
           EOF
 
-          # 4. Create live user 'ngada' (no password needed) with admin privileges
+          # 4. Create user 'ngada' with full admin privileges
           echo "ngada:x:1000:1000:NGADAos User:/home/ngada:/usr/bin/bash" >> ./ngadaos/airootfs/etc/passwd
           echo "ngada::14871::::::" >> ./ngadaos/airootfs/etc/shadow
           echo "ngada:x:1000:" >> ./ngadaos/airootfs/etc/group
@@ -48,37 +59,63 @@ jobs:
           echo "ngada ALL=(ALL:ALL) NOPASSWD: ALL" > ./ngadaos/airootfs/etc/sudoers.d/ngada
           mkdir -p ./ngadaos/airootfs/home/ngada
 
-          # 5. Enable Graphical Login, Wi-Fi, Bluetooth & Android Container on boot
+          # 5. Configure Auto-Login straight to Desktop (Skips password screen)
+          mkdir -p ./ngadaos/airootfs/etc/sddm.conf.d
+          cat << 'EOF' > ./ngadaos/airootfs/etc/sddm.conf.d/autologin.conf
+          [Autologin]
+          User=ngada
+          Session=plasma
+          EOF
+
+          # 6. Enable Graphical Desktop, Wi-Fi, Bluetooth & Android Container on boot
           mkdir -p ./ngadaos/airootfs/etc/systemd/system/multi-user.target.wants
           ln -sf /usr/lib/systemd/system/NetworkManager.service ./ngadaos/airootfs/etc/systemd/system/multi-user.target.wants/NetworkManager.service
           ln -sf /usr/lib/systemd/system/bluetooth.service ./ngadaos/airootfs/etc/systemd/system/multi-user.target.wants/bluetooth.service
           ln -sf /usr/lib/systemd/system/waydroid-container.service ./ngadaos/airootfs/etc/systemd/system/multi-user.target.wants/waydroid-container.service
           ln -sf /usr/lib/systemd/system/sddm.service ./ngadaos/airootfs/etc/systemd/system/display-manager.service
 
-          # 6. Create GUI First-Boot Setup Script (Installs Bottles Windows Store, Flathub & Android Play Store)
+          # 7. Create 100% Graphical App Store & Android Setup Wizard (with Progress Bar)
           mkdir -p ./ngadaos/airootfs/usr/local/bin
           cat << 'EOF' > ./ngadaos/airootfs/usr/local/bin/ngadaos-setup.sh
           #!/bin/bash
+          (
+          echo "10" ; echo "# Connecting to Linux App Store (Flathub)..."
           flatpak remote-add --if-not-exists flathub https://flathub.org
+          echo "40" ; echo "# Installing Windows App Store & Manager (Bottles)..."
           flatpak install -y flathub com.usebottles.bottles
+          echo "75" ; echo "# Downloading Android System & Google Play Store..."
           sudo waydroid init -s GAPPS -f
-          zenity --info --title="NGADAos Ready" --text="Linux Store (Discover), Windows App Manager (Bottles), and Android Play Store (Waydroid) are all installed and ready in your Start Menu!"
+          echo "100" ; echo "# Setup Complete!"
+          ) | zenity --progress --title="NGADAos App Setup" --text="Initializing App Stores..." --percentage=0 --auto-close --width=400
+
+          zenity --info --title="NGADAos Ready" --text="All App Stores are ready in your Start Menu:\n\n• Linux Apps: Discover\n• Windows Apps: Bottles\n• Android Apps: Waydroid" --width=350
           EOF
           chmod +x ./ngadaos/airootfs/usr/local/bin/ngadaos-setup.sh
 
-          # 7. Place a clean GUI Setup Icon on the Desktop
+          # 8. Place Desktop Icons for Installing NGADAos to PC & Setting Up App Stores
           mkdir -p ./ngadaos/airootfs/home/ngada/Desktop
-          cat << 'EOF' > ./ngadaos/airootfs/home/ngada/Desktop/Finish-NGADAos-Setup.desktop
+          
+          cat << 'EOF' > ./ngadaos/airootfs/home/ngada/Desktop/Install-NGADAos.desktop
           [Desktop Entry]
-          Name=Finish NGADAos App Stores Setup
-          Comment=One-click setup for Windows Apps (Bottles), Android Play Store, and Linux Store
+          Name=Install NGADAos to PC
+          Comment=Graphical System Installer
+          Exec=sudo calamares
+          Icon=calamares
+          Terminal=false
+          Type=Application
+          EOF
+
+          cat << 'EOF' > ./ngadaos/airootfs/home/ngada/Desktop/Setup-App-Stores.desktop
+          [Desktop Entry]
+          Name=Setup Windows & Android Stores
+          Comment=One-click setup for Windows Apps, Android Play Store, and Linux Store
           Exec=/usr/local/bin/ngadaos-setup.sh
           Icon=system-software-install
           Terminal=false
           Type=Application
           EOF
 
-          # 8. Set proper file permissions
+          # 9. Set proper file permissions
           sed -i 's|\["/root"\]="0:0:750"|["/root"]="0:0:750"\n  ["/home/ngada"]="1000:1000:750"\n  ["/usr/local/bin/ngadaos-setup.sh"]="0:0:755"|' ./ngadaos/profiledef.sh
 
       - name: Build ISO Image
