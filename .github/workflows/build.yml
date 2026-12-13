@@ -1,0 +1,95 @@
+name: Build NGADAos ISO
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+      options: --privileged
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Archiso
+        run: |
+          pacman -Syu --noconfirm archiso
+
+      - name: Configure NGADAos Profile
+        run: |
+          cp -r /usr/share/archiso/configs/releng/ ./ngadaos
+
+          # 1. Enable 32-bit multilib repository (Required for Windows apps)
+          sed -i '/\[multilib\]/,/Include/s/^#//' ./ngadaos/pacman.conf
+
+          # 2. Switch to linux-zen kernel (Required for Android apps) & add packages
+          sed -i '/^linux$/d' ./ngadaos/packages.x86_64
+          sed -i '/^linux-headers$/d' ./ngadaos/packages.x86_64
+          cat packages.txt >> ./ngadaos/packages.x86_64
+
+          # 3. Rebrand OS identity to NGADAos
+          mkdir -p ./ngadaos/airootfs/etc
+          cat << 'EOF' > ./ngadaos/airootfs/etc/os-release
+          NAME="NGADAos"
+          PRETTY_NAME="NGADAos"
+          ID=ngadaos
+          ID_LIKE=arch
+          ANSI_COLOR="38;2;23;147;209"
+          EOF
+
+          # 4. Create live user 'ngada' (no password needed) with admin privileges
+          echo "ngada:x:1000:1000:NGADAos User:/home/ngada:/usr/bin/bash" >> ./ngadaos/airootfs/etc/passwd
+          echo "ngada::14871::::::" >> ./ngadaos/airootfs/etc/shadow
+          echo "ngada:x:1000:" >> ./ngadaos/airootfs/etc/group
+          mkdir -p ./ngadaos/airootfs/etc/sudoers.d
+          echo "ngada ALL=(ALL:ALL) NOPASSWD: ALL" > ./ngadaos/airootfs/etc/sudoers.d/ngada
+          mkdir -p ./ngadaos/airootfs/home/ngada
+
+          # 5. Enable Graphical Login, Wi-Fi, Bluetooth & Android Container on boot
+          mkdir -p ./ngadaos/airootfs/etc/systemd/system/multi-user.target.wants
+          ln -sf /usr/lib/systemd/system/NetworkManager.service ./ngadaos/airootfs/etc/systemd/system/multi-user.target.wants/NetworkManager.service
+          ln -sf /usr/lib/systemd/system/bluetooth.service ./ngadaos/airootfs/etc/systemd/system/multi-user.target.wants/bluetooth.service
+          ln -sf /usr/lib/systemd/system/waydroid-container.service ./ngadaos/airootfs/etc/systemd/system/multi-user.target.wants/waydroid-container.service
+          ln -sf /usr/lib/systemd/system/sddm.service ./ngadaos/airootfs/etc/systemd/system/display-manager.service
+
+          # 6. Create GUI First-Boot Setup Script (Installs Bottles Windows Store, Flathub & Android Play Store)
+          mkdir -p ./ngadaos/airootfs/usr/local/bin
+          cat << 'EOF' > ./ngadaos/airootfs/usr/local/bin/ngadaos-setup.sh
+          #!/bin/bash
+          flatpak remote-add --if-not-exists flathub https://flathub.org
+          flatpak install -y flathub com.usebottles.bottles
+          sudo waydroid init -s GAPPS -f
+          zenity --info --title="NGADAos Ready" --text="Linux Store (Discover), Windows App Manager (Bottles), and Android Play Store (Waydroid) are all installed and ready in your Start Menu!"
+          EOF
+          chmod +x ./ngadaos/airootfs/usr/local/bin/ngadaos-setup.sh
+
+          # 7. Place a clean GUI Setup Icon on the Desktop
+          mkdir -p ./ngadaos/airootfs/home/ngada/Desktop
+          cat << 'EOF' > ./ngadaos/airootfs/home/ngada/Desktop/Finish-NGADAos-Setup.desktop
+          [Desktop Entry]
+          Name=Finish NGADAos App Stores Setup
+          Comment=One-click setup for Windows Apps (Bottles), Android Play Store, and Linux Store
+          Exec=/usr/local/bin/ngadaos-setup.sh
+          Icon=system-software-install
+          Terminal=false
+          Type=Application
+          EOF
+
+          # 8. Set proper file permissions
+          sed -i 's|\["/root"\]="0:0:750"|["/root"]="0:0:750"\n  ["/home/ngada"]="1000:1000:750"\n  ["/usr/local/bin/ngadaos-setup.sh"]="0:0:755"|' ./ngadaos/profiledef.sh
+
+      - name: Build ISO Image
+        run: |
+          mkarchiso -v -w /tmp/archiso-tmp -o ./out ./ngadaos
+
+      - name: Publish NGADAos ISO
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0-${{ github.run_number }}
+          name: NGADAos v1.0 (Build #${{ github.run_number }})
+          files: ./out/*.iso
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
