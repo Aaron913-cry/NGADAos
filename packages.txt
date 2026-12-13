@@ -18,3 +18,8 @@ bluez
 bluez-utils
 firefox
 dolphin
+zenity
+kate
+ark
+gwenview
+spectacle
