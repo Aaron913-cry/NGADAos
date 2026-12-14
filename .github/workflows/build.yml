@@ -11,6 +11,10 @@ jobs:
       options: --privileged
 
     steps:
+      - name: Free up disk space on GitHub Runner
+        run: |
+          rm -rf /var/cache/pacman/pkg/*
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -18,7 +22,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm archiso
           
-          # Setup Chaotic-AUR keys & mirrorlist properly on the build host
+          # Setup Chaotic-AUR properly so Calamares graphical installer can be downloaded
           pacman-key --init
           pacman-key --recv-key 3056513887B78AEB --keyserver https://ubuntu.com
           pacman-key --lsign-key 3056513887B78AEB
@@ -35,6 +39,10 @@ jobs:
           [chaotic-aur]
           Include = /etc/pacman.d/chaotic-mirrorlist
           EOF
+
+          # Copy chaotic mirrorlist into the ISO environment so mkarchiso finds it
+          mkdir -p ./ngadaos/airootfs/etc/pacman.d
+          cp /etc/pacman.d/chaotic-mirrorlist ./ngadaos/airootfs/etc/pacman.d/chaotic-mirrorlist
 
           # 2. Switch to linux-zen kernel & add GUI OS + Installer packages
           sed -i '/^linux$/d' ./ngadaos/packages.x86_64
