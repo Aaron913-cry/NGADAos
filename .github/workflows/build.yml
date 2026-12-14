@@ -11,44 +11,25 @@ jobs:
       options: --privileged
 
     steps:
-      - name: Free up disk space on GitHub Runner
-        run: |
-          rm -rf /var/cache/pacman/pkg/*
-
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Archiso & Setup Repositories
+      - name: Install Archiso & Enable Multilib
         run: |
+          sed -i '/\[multilib\]/,/Include/s/^#//' /etc/pacman.conf
           pacman -Syu --noconfirm archiso
-          
-          # Setup Chaotic-AUR properly so Calamares graphical installer can be downloaded
-          pacman-key --init
-          pacman-key --recv-key 3056513887B78AEB --keyserver https://ubuntu.com
-          pacman-key --lsign-key 3056513887B78AEB
-          pacman -U --noconfirm 'https://chaotic.cx'
-          pacman -U --noconfirm 'https://chaotic.cx'
 
       - name: Configure NGADAos Profile
         run: |
           cp -r /usr/share/archiso/configs/releng/ ./ngadaos
 
-          # 1. Enable multilib (Windows) & Chaotic-AUR (Graphical Installer) in ISO pacman.conf
+          # 1. Enable 32-bit multilib (Required for Windows apps/Wine)
           sed -i '/\[multilib\]/,/Include/s/^#//' ./ngadaos/pacman.conf
-          cat << 'EOF' >> ./ngadaos/pacman.conf
-          [chaotic-aur]
-          Include = /etc/pacman.d/chaotic-mirrorlist
-          EOF
 
-          # Copy chaotic mirrorlist into the ISO environment so mkarchiso finds it
-          mkdir -p ./ngadaos/airootfs/etc/pacman.d
-          cp /etc/pacman.d/chaotic-mirrorlist ./ngadaos/airootfs/etc/pacman.d/chaotic-mirrorlist
-
-          # 2. Switch to linux-zen kernel & add GUI OS + Installer packages
+          # 2. Switch to linux-zen kernel (Required for Android apps) & add packages
           sed -i '/^linux$/d' ./ngadaos/packages.x86_64
           sed -i '/^linux-headers$/d' ./ngadaos/packages.x86_64
           cat packages.txt >> ./ngadaos/packages.x86_64
-          echo "calamares" >> ./ngadaos/packages.x86_64
 
           # 3. Rebrand OS identity to NGADAos
           mkdir -p ./ngadaos/airootfs/etc
@@ -100,14 +81,65 @@ jobs:
           zenity --info --title="NGADAos Ready" --text="All App Stores are ready in your Start Menu:\n\n• Linux Apps: Discover\n• Windows Apps: Bottles\n• Android Apps: Waydroid" --width=350
           EOF
 
-          # 8. Place Desktop Icons for Installing NGADAos & Setting Up App Stores
+          # 8. Create 100% Graphical Hard-Drive Installer Wizard (Uses Zenity + Archinstall)
+          cat << 'EOF' > ./ngadaos/airootfs/usr/local/bin/ngadaos-install.sh
+          #!/bin/bash
+          DISK=$(lsblk -d -n -p -o NAME,SIZE,MODEL | grep -v "loop\|sr0" | zenity --list --title="Install NGADAos to PC" --text="Select the hard drive where you want to install NGADAos (WARNING: Drive will be formatted):" --column="Available Drives" --width=500 --height=300 | awk '{print $1}')
+          [ -z "$DISK" ] && exit 0
+
+          USERNAME=$(zenity --entry --title="Create Your Account" --text="Enter your new username:" --entry-text="ngada")
+          [ -z "$USERNAME" ] && exit 0
+
+          PASSWORD=$(zenity --password --title="Create Your Password")
+          [ -z "$PASSWORD" ] && exit 0
+
+          zenity --question --title="Confirm Installation" --text="NGADAos will now install onto $DISK for user '$USERNAME'. Continue?" || exit 0
+
+          cat << CONFIG > /tmp/user_configuration.json
+          {
+            "archinstall-language": "English",
+            "bootloader": "Grub",
+            "disk_config": {
+              "config_type": "default_layout",
+              "device_modifications": [
+                {
+                  "device": "$DISK",
+                  "wipe": true
+                }
+              ]
+            },
+            "kernels": ["linux-zen"],
+            "network_config": {"type": "nm"},
+            "packages": ["plasma-meta", "sddm", "discover", "packagekit-qt6", "flatpak", "waydroid", "wine-staging", "winetricks", "lib32-mesa", "lib32-vulkan-icd-loader", "firefox", "dolphin", "zenity", "kate", "ark", "gwenview", "spectacle", "bluez", "bluez-utils", "pipewire", "pipewire-pulse", "wireplumber"],
+            "profile_config": {"profile": {"main": "Desktop", "details": ["KDE Plasma"], "custom_settings": {"KDE Plasma": {"seat_access": "seatd"}}}},
+            "services": ["NetworkManager", "bluetooth", "waydroid-container", "sddm"]
+          }
+          CONFIG
+
+          cat << CREDS > /tmp/user_credentials.json
+          {
+            "!users": [
+              {
+                "!password": "$PASSWORD",
+                "sudo": true,
+                "username": "$USERNAME"
+              }
+            ]
+          }
+          CREDS
+
+          konsole -e sudo archinstall --config /tmp/user_configuration.json --creds /tmp/user_credentials.json --silent
+          zenity --info --title="Installation Complete" --text="NGADAos is installed! Remove your USB drive and restart your computer."
+          EOF
+
+          # 9. Place Desktop Icons for Installing NGADAos & Setting Up App Stores
           mkdir -p ./ngadaos/airootfs/home/ngada/Desktop
           cat << 'EOF' > ./ngadaos/airootfs/home/ngada/Desktop/Install-NGADAos.desktop
           [Desktop Entry]
           Name=Install NGADAos to PC
           Comment=Graphical System Installer
-          Exec=sudo calamares
-          Icon=calamares
+          Exec=/usr/local/bin/ngadaos-install.sh
+          Icon=system-os-install
           Terminal=false
           Type=Application
           EOF
@@ -122,7 +154,7 @@ jobs:
           Type=Application
           EOF
 
-          # 9. Apply Custom Wallpaper & Start Menu Icon (Safe check if files exist)
+          # 10. Apply Custom Wallpaper & Start Menu Icon (Safe check if files exist)
           mkdir -p ./ngadaos/airootfs/usr/share/ngadaos
           if [ -f wallpaper.png ]; then cp wallpaper.png ./ngadaos/airootfs/usr/share/ngadaos/wallpaper.png; fi
           if [ -f logo.png ]; then cp logo.png ./ngadaos/airootfs/usr/share/ngadaos/logo.png; fi
@@ -148,8 +180,8 @@ jobs:
           sudo rm -f /etc/xdg/autostart/ngadaos-theme.desktop
           EOF
 
-          # 10. Set proper file permissions
-          sed -i 's|\["/root"\]="0:0:750"|["/root"]="0:0:750"\n  ["/home/ngada"]="1000:1000:750"\n  ["/usr/local/bin/ngadaos-setup.sh"]="0:0:755"\n  ["/usr/local/bin/ngadaos-theme.sh"]="0:0:755"|' ./ngadaos/profiledef.sh
+          # 11. Set proper file permissions
+          sed -i 's|\["/root"\]="0:0:750"|["/root"]="0:0:750"\n  ["/home/ngada"]="1000:1000:750"\n  ["/usr/local/bin/ngadaos-setup.sh"]="0:0:755"\n  ["/usr/local/bin/ngadaos-install.sh"]="0:0:755"\n  ["/usr/local/bin/ngadaos-theme.sh"]="0:0:755"|' ./ngadaos/profiledef.sh
 
       - name: Build ISO Image
         run: |
