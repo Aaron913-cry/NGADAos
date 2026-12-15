@@ -180,18 +180,20 @@ jobs:
           sudo rm -f /etc/xdg/autostart/ngadaos-theme.desktop
           EOF
 
-          # 11. Set proper file permissions
+          # 11. Set file permissions & enable Option B (Maximum xz Compression under 2GB)
           sed -i 's|\["/root"\]="0:0:750"|["/root"]="0:0:750"\n  ["/home/ngada"]="1000:1000:750"\n  ["/usr/local/bin/ngadaos-setup.sh"]="0:0:755"\n  ["/usr/local/bin/ngadaos-install.sh"]="0:0:755"\n  ["/usr/local/bin/ngadaos-theme.sh"]="0:0:755"|' ./ngadaos/profiledef.sh
+          sed -i "s/airootfs_image_tool_options=.*/airootfs_image_tool_options=('-comp' 'xz' '-Xbcj' 'x86' '-b' '1M' '-Xdict-size' '1M')/" ./ngadaos/profiledef.sh
 
       - name: Build ISO Image
         run: |
           mkarchiso -v -w /tmp/archiso-tmp -o ./out ./ngadaos
+          mv ./out/*.iso ./out/NGADAos-v1.0.iso
 
       - name: Publish NGADAos ISO
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0-${{ github.run_number }}
           name: NGADAos v1.0 (Build #${{ github.run_number }})
-          files: ./out/*.iso
+          files: ./out/NGADAos-v1.0.iso
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
